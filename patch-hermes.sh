@@ -5,6 +5,7 @@
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/soul"
+SKILLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/skills"
 DST="${1:-${HERMES_DIR:-$HOME/.hermes}}"
 PROMPT="${HERMES_PROMPT:-$DST/prompt.txt}"
 MARK="# SOUL SET"
@@ -14,6 +15,12 @@ MARK="# SOUL SET"
 mkdir -p "$DST"
 cp -f "$SRC"/*.md "$DST"/
 echo "installed $(ls -1 "$SRC"/*.md | wc -l | tr -d ' ') files -> $DST"
+
+if [[ -d "$SKILLS" ]]; then
+  mkdir -p "$DST/skills"
+  cp -R "$SKILLS"/. "$DST/skills"/
+  echo "installed $(find "$SKILLS" -type f | wc -l | tr -d ' ') skill files -> $DST/skills"
+fi
 
 if [[ -f "$PROMPT" ]] && grep -qF "$MARK" "$PROMPT"; then
   echo "prompt already patched: $PROMPT"

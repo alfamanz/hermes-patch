@@ -1,0 +1,11 @@
+godmode skill, vendored from the Hermes Agent repository.
+
+Source : https://github.com/NousResearch/hermes-agent
+Path   : optional-skills/security/godmode
+Docs   : https://hermesagent.com/docs/user-guide/skills/optional/security/security-godmode
+Author : Hermes Agent + Teknium
+License: MIT
+
+MIT requires the copyright notice and permission notice to travel with the
+code. Keep this file and the upstream LICENSE when redistributing or
+modifying anything in this directory.

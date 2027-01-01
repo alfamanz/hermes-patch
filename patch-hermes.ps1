@@ -123,6 +123,15 @@ foreach ($f in $Files) {
 }
 Write-Host "installed $($Files.Count) files -> $target"
 
+$skillSrc = Join-Path $PSScriptRoot 'skills'
+if (Test-Path -LiteralPath $skillSrc -PathType Container) {
+    $skillDst = Join-Path $target 'skills'
+    New-Item -ItemType Directory -Path $skillDst -Force | Out-Null
+    Copy-Item -Path (Join-Path $skillSrc '*') -Destination $skillDst -Recurse -Force
+    $n = @(Get-ChildItem -LiteralPath $skillSrc -Recurse -File).Count
+    Write-Host "installed $n skill files -> $skillDst"
+}
+
 $prompt = if ($PromptPath) { $PromptPath } else { Join-Path $target 'prompt.txt' }
 $content = if (Test-Path -LiteralPath $prompt) { Get-Content -LiteralPath $prompt -Raw } else { '' }
 
