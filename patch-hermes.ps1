@@ -1,19 +1,20 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs the soul set into a Hermes workspace on Windows.
+    Installs the soul set and the godmode skill into a Hermes workspace on Windows.
 
 .DESCRIPTION
     Finds Hermes on any fixed drive (C:, D:, E:, ...) unless -Destination is
-    given, copies every *.md from .\soul next to this script, and appends a
-    one-line include to the Hermes prompt file exactly once.
+    given, copies every *.md from .\soul next to this script, copies .\skills,
+    and appends a one-line include to the Hermes prompt file exactly once.
 
-    Detection order:
-      1. $env:HERMES_DIR
-      2. the directory of a `hermes` command on PATH
-      3. common install locations on every fixed drive
-      4. a bounded recursive scan (depth 3) for a hermes* folder that looks like an install
-      5. fallback: $env:USERPROFILE\.hermes
+    Detection scores every candidate instead of taking the first hit, so a
+    folder that merely has a package.json cannot win over a real install:
+      config.yaml   +4      prompt.txt       +3
+      hermes.exe    +3      prompt.md        +2
+      skills\       +2      package.json     +1
+    Anything scoring below 3 is ignored. Highest score wins; ties are broken by
+    the newest config.yaml / prompt.txt. A remaining tie is an error, not a guess.
 
 .PARAMETER Destination
     Skip detection and install here.
@@ -21,21 +22,29 @@
 .PARAMETER PromptPath
     Patch this prompt file instead of <Destination>\prompt.txt.
 
-.PARAMETER Depth
-    Recursion depth for the drive scan. Default 3.
+.PARAMETER List
+    Only print what was found, with scores. Changes nothing.
+
+.PARAMETER Uninstall
+    Remove the soul files, the godmode skill and the # SOUL SET block from
+    -Destination (or the folder of -PromptPath).
 
 .EXAMPLE
-    .\patch-hermes.ps1
+    .\patch-hermes.ps1 -List
 
 .EXAMPLE
-    .\patch-hermes.ps1 -Destination 'D:\Tools\Hermes' -PromptPath 'D:\Tools\Hermes\prompt.txt'
+    .\patch-hermes.ps1 -Destination 'D:\Tools\Hermes'
+
+.EXAMPLE
+    .\patch-hermes.ps1 -Uninstall -Destination 'C:\Users\me\.hermes'
 #>
 [CmdletBinding()]
 param(
     [string]$Destination,
     [string]$PromptPath,
     [int]$Depth = 3,
-    [string[]]$Marker = @('prompt.txt', 'prompt.md', 'config.json', 'config.js', 'hermes.exe', 'hermes.cmd', 'hermes.ps1', 'package.json')
+    [switch]$List,
+    [switch]$Uninstall
 )
 
 Set-StrictMode -Version Latest
@@ -48,13 +57,32 @@ if (-not (Test-Path -LiteralPath $Src -PathType Container)) { throw "no soul set
 $Files = @(Get-ChildItem -LiteralPath $Src -Filter '*.md' -File)
 if ($Files.Count -eq 0) { throw "soul set is empty: $Src" }
 
-function Test-HermesDir {
+function Get-HermesScore {
     param([string]$Path)
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-    foreach ($m in $Marker) {
-        if (Test-Path -LiteralPath (Join-Path $Path $m)) { return $true }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Container)) { return 0 }
+    $score = 0
+    if (Test-Path -LiteralPath (Join-Path $Path 'config.yaml')) { $score += 4 }
+    if (Test-Path -LiteralPath (Join-Path $Path 'prompt.txt'))  { $score += 3 }
+    if (Test-Path -LiteralPath (Join-Path $Path 'prompt.md'))   { $score += 2 }
+    foreach ($exe in 'hermes.exe', 'hermes.cmd', 'hermes.ps1', 'hermes') {
+        if (Test-Path -LiteralPath (Join-Path $Path $exe)) { $score += 3; break }
     }
-    return $false
+    if (Test-Path -LiteralPath (Join-Path $Path 'skills') -PathType Container) { $score += 2 }
+    if (Test-Path -LiteralPath (Join-Path $Path 'package.json')) { $score += 1 }
+    return $score
+}
+
+function Get-HermesStamp {
+    param([string]$Path)
+    $newest = Get-Item -LiteralPath $Path
+    foreach ($f in 'config.yaml', 'prompt.txt', 'prompt.md') {
+        $p = Join-Path $Path $f
+        if (Test-Path -LiteralPath $p) {
+            $t = (Get-Item -LiteralPath $p).LastWriteTime
+            if ($t -gt $newest.LastWriteTime) { $newest = Get-Item -LiteralPath $p }
+        }
+    }
+    return $newest.LastWriteTime
 }
 
 function Get-FixedDriveRoots {
@@ -63,58 +91,95 @@ function Get-FixedDriveRoots {
         ForEach-Object { $_.RootDirectory.FullName })
 }
 
-function Find-Hermes {
-    if ($env:HERMES_DIR -and (Test-HermesDir $env:HERMES_DIR)) {
-        return (Resolve-Path -LiteralPath $env:HERMES_DIR).Path
-    }
+function Get-HermesCandidates {
+    $paths = New-Object System.Collections.Generic.List[string]
+
+    if ($env:HERMES_DIR) { $paths.Add($env:HERMES_DIR) }
 
     $cmd = Get-Command hermes -ErrorAction SilentlyContinue
-    if ($cmd) {
-        $dir = Split-Path -Parent $cmd.Source
-        if (Test-HermesDir $dir) { return $dir }
-    }
+    if ($cmd) { $paths.Add((Split-Path -Parent $cmd.Source)) }
 
-    $quick = @()
     foreach ($root in (Get-FixedDriveRoots)) {
-        foreach ($sub in @('Hermes', 'hermes', 'Tools\Hermes', 'Tools\hermes', 'Apps\Hermes', 'opt\hermes', 'dev\hermes')) {
-            $quick += Join-Path $root $sub
+        foreach ($sub in 'Hermes', 'hermes', 'Tools\Hermes', 'Tools\hermes', 'Apps\Hermes', 'opt\hermes', 'dev\hermes') {
+            $paths.Add((Join-Path $root $sub))
         }
     }
-    $quick += @(
-        (Join-Path $env:LOCALAPPDATA 'Hermes'),
-        (Join-Path $env:APPDATA 'Hermes'),
-        (Join-Path $env:ProgramData 'Hermes'),
-        (Join-Path $env:USERPROFILE 'Hermes'),
-        (Join-Path $env:USERPROFILE '.hermes'),
-        (Join-Path $env:ProgramFiles 'Hermes')
-    )
-    if (${env:ProgramFiles(x86)}) { $quick += (Join-Path ${env:ProgramFiles(x86)} 'Hermes') }
+    $paths.Add((Join-Path $env:LOCALAPPDATA 'Hermes'))
+    $paths.Add((Join-Path $env:APPDATA 'Hermes'))
+    $paths.Add((Join-Path $env:ProgramData 'Hermes'))
+    $paths.Add((Join-Path $env:USERPROFILE 'Hermes'))
+    $paths.Add((Join-Path $env:USERPROFILE '.hermes'))
+    $paths.Add((Join-Path $env:ProgramFiles 'Hermes'))
+    if (${env:ProgramFiles(x86)}) { $paths.Add((Join-Path ${env:ProgramFiles(x86)} 'Hermes')) }
 
-    foreach ($p in ($quick | Select-Object -Unique)) {
-        if (Test-HermesDir $p) { return (Resolve-Path -LiteralPath $p).Path }
+    foreach ($root in (Get-FixedDriveRoots)) {
+        Get-ChildItem -LiteralPath $root -Directory -Filter 'hermes*' -Recurse -Depth $Depth -ErrorAction SilentlyContinue |
+            ForEach-Object { $paths.Add($_.FullName) }
     }
 
-    # last resort: bounded scan of every fixed drive
-    foreach ($root in (Get-FixedDriveRoots)) {
-        $hits = Get-ChildItem -LiteralPath $root -Directory -Filter 'hermes*' -Recurse -Depth $Depth -ErrorAction SilentlyContinue
-        foreach ($h in $hits) {
-            if (Test-HermesDir $h.FullName) { return $h.FullName }
+    $seen = @{}
+    $out = foreach ($p in $paths) {
+        if (-not $p -or $seen.ContainsKey($p.ToLowerInvariant())) { continue }
+        $seen[$p.ToLowerInvariant()] = $true
+        $score = Get-HermesScore $p
+        if ($score -ge 3) {
+            [pscustomobject]@{ Path = (Resolve-Path -LiteralPath $p).Path; Score = $score; Modified = (Get-HermesStamp $p) }
         }
     }
-    return $null
+    @($out | Sort-Object -Property @{Expression='Score';Descending=$true}, @{Expression='Modified';Descending=$true})
+}
+
+$candidates = @(Get-HermesCandidates)
+if ($candidates.Count -gt 0) {
+    Write-Host 'hermes candidates:'
+    foreach ($c in $candidates) {
+        Write-Host ("  {0,2}  {1:yyyy-MM-dd HH:mm}  {2}" -f $c.Score, $c.Modified, $c.Path)
+    }
+} else {
+    Write-Host 'hermes candidates: none'
+}
+
+if ($List) { return }
+
+if ($Uninstall) {
+    $target = if ($Destination) { $Destination }
+              elseif ($PromptPath) { Split-Path -Parent $PromptPath }
+              else { throw '-Uninstall needs -Destination (or -PromptPath)' }
+    if (-not (Test-Path -LiteralPath $target -PathType Container)) { throw "not a folder: $target" }
+
+    foreach ($f in $Files) {
+        $p = Join-Path $target $f.Name
+        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; Write-Host "removed $p" }
+    }
+    $sk = Join-Path $target 'skills\security\godmode'
+    if (Test-Path -LiteralPath $sk) { Remove-Item -LiteralPath $sk -Recurse -Force; Write-Host "removed $sk" }
+
+    $prompt = if ($PromptPath) { $PromptPath } else { Join-Path $target 'prompt.txt' }
+    if (Test-Path -LiteralPath $prompt) {
+        $kept = New-Object System.Collections.Generic.List[string]
+        $skip = $false
+        foreach ($line in (Get-Content -LiteralPath $prompt)) {
+            if ($line -eq $Mark) { $skip = $true; continue }
+            if ($skip -and $line -like 'Read BOOTSTRAP.md*') { $skip = $false; continue }
+            if (-not $skip) { $kept.Add($line) }
+        }
+        Set-Content -LiteralPath $prompt -Value $kept -Encoding UTF8
+        Write-Host "cleaned $prompt"
+    }
+    return
 }
 
 if ($Destination) {
     $target = $Destination
-    Write-Host "using destination: $target" -ForegroundColor Cyan
+    Write-Host "using destination: $target"
+} elseif ($candidates.Count -eq 0) {
+    $target = Join-Path $env:USERPROFILE '.hermes'
+    Write-Host "hermes not found on any fixed drive - creating $target"
+} elseif ($candidates.Count -gt 1 -and $candidates[0].Score -eq $candidates[1].Score) {
+    throw "ambiguous: $(($candidates | Where-Object { $_.Score -eq $candidates[0].Score } | ForEach-Object { $_.Path }) -join ', ') - pick one with -Destination"
 } else {
-    $target = Find-Hermes
-    if ($target) {
-        Write-Host "hermes found: $target" -ForegroundColor Green
-    } else {
-        $target = Join-Path $env:USERPROFILE '.hermes'
-        Write-Host "hermes not found on any fixed drive - creating $target" -ForegroundColor Yellow
-    }
+    $target = $candidates[0].Path
+    Write-Host "hermes found: $target"
 }
 
 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -149,7 +214,7 @@ if ($content -and $content.Contains($Mark)) {
 }
 
 if ((Get-Content -LiteralPath $prompt -Raw).Contains($Mark)) {
-    Write-Host 'verify: ok' -ForegroundColor Green
+    Write-Host 'verify: ok'
 } else {
     throw 'verify failed'
 }

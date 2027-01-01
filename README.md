@@ -50,17 +50,21 @@ HERMES_PROMPT=/path/prompt.txt ./patch-hermes.sh
 
 ```powershell
 .\patch-hermes.ps1
+.\patch-hermes.ps1 -List                                   # show every candidate, with scores
 .\patch-hermes.ps1 -Destination 'D:\Tools\Hermes'
 .\patch-hermes.ps1 -PromptPath 'E:\hermes\prompt.txt'
+.\patch-hermes.ps1 -Uninstall -Destination 'C:\Users\me\.hermes'
 ```
 
 Both installers copy `soul/*.md` into the workspace root, copy `skills/` into
 `<workspace>/skills/`, and append one `# SOUL SET` block to the prompt file, once,
 after backing it up to `*.bak.<timestamp>`. A second run does not duplicate it.
 
-`patch-hermes.ps1` finds Hermes on its own: `$env:HERMES_DIR`, then `hermes` on PATH,
-then common locations on every fixed drive (C:, D:, E:, ...), then a bounded scan
-(depth 3), then falls back to `%USERPROFILE%\.hermes`.
+`patch-hermes.ps1` scores every candidate on every fixed drive (C:, D:, E:, ...)
+instead of taking the first hit: `config.yaml` +4, `prompt.txt` +3, `hermes.exe` +3,
+`prompt.md` +2, `skills\` +2, `package.json` +1. Below 3 is ignored. Highest score
+wins, ties break on the newest file, and a remaining tie is an error rather than a
+guess. `-List` prints the table and changes nothing.
 
 ## Running godmode
 
